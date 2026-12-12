@@ -12,7 +12,7 @@ This module provides database operations including:
 
 import sqlite3
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from contextlib import contextmanager
@@ -340,20 +340,24 @@ class Database:
     def get_conversation_context(
         self,
         phone_number: str,
-        max_messages: int = 10
+        max_messages: int = 10,
+        session_gap_hours: float = 4.0
     ) -> List[Dict[str, Any]]:
         """
         Get conversation context for a phone number.
-        
-        Retrieves recent messages for building conversation context
-        in LLM prompts.
-        
+
+        Returns only messages from the *current session* — the unbroken
+        run of messages ending now where no gap exceeds session_gap_hours.
+        A gap larger than that means the conversation has gone cold; feeding
+        stale context to the LLM causes confusion ("roll-off of old state").
+
         Args:
             phone_number: Phone number to get context for
-            max_messages: Maximum number of messages to return
-            
+            max_messages: Hard cap on messages returned
+            session_gap_hours: Silence gap (hours) that marks a session boundary
+
         Returns:
-            List of message dictionaries ordered chronologically
+            List of message dicts ordered chronologically, current session only
         """
         try:
             with self.transaction() as conn:
@@ -367,9 +371,30 @@ class Database:
                     """,
                     (phone_number, max_messages)
                 )
-                rows = cursor.fetchall()
-                # Return in chronological order
-                return [dict(row) for row in reversed(rows)]
+                rows = [dict(row) for row in cursor.fetchall()]
+
+            if not rows:
+                return []
+
+            # Walk backwards (newest→oldest) and stop at the first gap that
+            # exceeds session_gap_hours — everything older is a previous session.
+            gap = timedelta(hours=session_gap_hours)
+            session = [rows[0]]
+            for prev, curr in zip(rows, rows[1:]):
+                try:
+                    t_prev = datetime.fromisoformat(prev["timestamp"])
+                    t_curr = datetime.fromisoformat(curr["timestamp"])
+                except (ValueError, TypeError):
+                    # Unparseable timestamp — keep the message, don't break
+                    session.append(curr)
+                    continue
+                if (t_prev - t_curr) > gap:
+                    break  # session boundary found
+                session.append(curr)
+
+            # Return in chronological order (oldest→newest)
+            return list(reversed(session))
+
         except sqlite3.Error as e:
             raise DatabaseError(f"Failed to get conversation context: {e}")
     
