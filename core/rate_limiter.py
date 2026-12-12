@@ -101,10 +101,24 @@ class TokenBucket:
         )
         self.last_refill = now
     
+    def peek(self) -> Tuple[bool, float]:
+        """
+        Check if one token is available without consuming it.
+
+        Returns:
+            Tuple of (available, wait_seconds)
+        """
+        with self.lock:
+            self._refill()
+            if self.tokens >= 1:
+                return True, 0.0
+            needed = 1.0 - self.tokens
+            return False, needed / self.refill_rate
+
     def get_state(self) -> Tuple[float, float]:
         """
         Get current bucket state.
-        
+
         Returns:
             Tuple of (current_tokens, last_refill_time)
         """
@@ -173,21 +187,37 @@ class SlidingWindowCounter:
     def get_count(self) -> int:
         """
         Get current request count without recording.
-        
+
         Returns:
             Current number of requests in window
         """
         with self.lock:
             now = time.time()
             window_start = now - self.window_seconds
-            
-            # Clean old entries
             self.requests = {
                 ts: cnt for ts, cnt in self.requests.items()
                 if ts > window_start
             }
-            
             return sum(self.requests.values())
+
+    def get_count_with_reset(self) -> Tuple[int, float]:
+        """
+        Get current count and window-reset time without recording.
+
+        Returns:
+            Tuple of (current_count, reset_at_timestamp)
+        """
+        with self.lock:
+            now = time.time()
+            window_start = now - self.window_seconds
+            self.requests = {
+                ts: cnt for ts, cnt in self.requests.items()
+                if ts > window_start
+            }
+            total = sum(self.requests.values())
+            oldest = min(self.requests.keys()) if self.requests else now
+            reset_at = oldest + self.window_seconds
+            return total, reset_at
 
 
 @dataclass
@@ -318,8 +348,8 @@ class RateLimiter:
                     retry_after=retry_after
                 )
         
-        # Check global rate limit
-        global_ok, global_wait = self.global_limiter.consume(0)  # Just check
+        # Check global rate limit (peek — does not consume)
+        global_ok, global_wait = self.global_limiter.peek()
         if not global_ok:
             logger.warning(f"Global rate limit exceeded, wait {global_wait:.1f}s")
             return RateLimitResult(
@@ -328,16 +358,16 @@ class RateLimiter:
                 reset_at=time.time() + global_wait,
                 retry_after=global_wait
             )
-        
+
         # Check per-recipient limits
         with self.recipients_lock:
             if phone_number not in self.recipient_limiters:
                 self.recipient_limiters[phone_number] = RecipientLimits(phone_number)
-            
+
             limits = self.recipient_limiters[phone_number]
-        
-        # Check hourly limit
-        hourly_count, hourly_reset = limits.hourly.record(0)  # Just check
+
+        # Check hourly limit (read-only, no side effects)
+        hourly_count, hourly_reset = limits.hourly.get_count_with_reset()
         if hourly_count >= self.max_per_recipient_per_hour:
             retry_after = hourly_reset - time.time()
             logger.warning(
@@ -350,9 +380,9 @@ class RateLimiter:
                 reset_at=hourly_reset,
                 retry_after=max(0, retry_after)
             )
-        
-        # Check daily limit
-        daily_count, daily_reset = limits.daily.record(0)  # Just check
+
+        # Check daily limit (read-only, no side effects)
+        daily_count, daily_reset = limits.daily.get_count_with_reset()
         if daily_count >= self.max_per_recipient_per_day:
             retry_after = daily_reset - time.time()
             logger.warning(
@@ -365,9 +395,9 @@ class RateLimiter:
                 reset_at=daily_reset,
                 retry_after=max(0, retry_after)
             )
-        
-        # Check burst limit
-        burst_ok, burst_wait = limits.burst.consume(0)  # Just check
+
+        # Check burst limit (peek — does not consume)
+        burst_ok, burst_wait = limits.burst.peek()
         if not burst_ok:
             logger.debug(f"Burst limit hit for {phone_number}")
             return RateLimitResult(
@@ -376,10 +406,11 @@ class RateLimiter:
                 reset_at=time.time() + burst_wait,
                 retry_after=burst_wait
             )
-        
-        # Calculate remaining
+
+        # Calculate remaining (tokens available = messages that can still be sent)
+        global_tokens, _ = self.global_limiter.get_state()
         remaining = min(
-            self.max_per_minute - int(self.global_limiter.get_state()[0]),
+            int(global_tokens),
             self.max_per_recipient_per_hour - hourly_count,
             self.max_per_recipient_per_day - daily_count
         )
