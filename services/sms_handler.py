@@ -143,7 +143,8 @@ class SMSHandler:
         self._callbacks: List[Callable[[SMSMessage], None]] = []
         self._listener_thread: Optional[threading.Thread] = None
         self._running = False
-        self.seen_ids = set()
+        self.seen_ids: set = set()
+        self._SEEN_IDS_MAX = 50_000  # prevent unbounded memory growth
         
         # Verify Termux API availability and permissions
         self._available = self._check_availability()
@@ -504,15 +505,19 @@ class SMSHandler:
                     
                     # Create more robust unique ID using message content
                     content_preview = msg.message[:50] if msg.message else ""
-                    # Use a rounded timestamp (to nearest 5 seconds) to handle slight variations in echo timestamps
+                    # Round timestamp to nearest 5 seconds to tolerate echo timestamp variations
                     ts_seconds = int(msg.timestamp.timestamp() / 5) * 5
                     unique_string = f"{msg.phone_number}|{ts_seconds}|{content_preview}"
-                    import hashlib
                     msg_id = hashlib.sha256(unique_string.encode()).hexdigest()[:16]
                     
                     if msg_id not in self.seen_ids:
+                        # Trim seen_ids before it grows without bound
+                        if len(self.seen_ids) >= self._SEEN_IDS_MAX:
+                            overflow = list(self.seen_ids)[:self._SEEN_IDS_MAX // 2]
+                            self.seen_ids -= set(overflow)
+                            logger.debug(f"Trimmed seen_ids from {self._SEEN_IDS_MAX} to {len(self.seen_ids)}")
                         self.seen_ids.add(msg_id)
-                        
+
                         # Skip processing on first run (just populate seen_ids)
                         if not first_run:
                             new_incoming.append(msg)

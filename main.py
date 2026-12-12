@@ -634,16 +634,16 @@ def run_daemon(config: Config) -> None:
         if not config.sms.auto_reply_enabled:
             return
         
-        # Store incoming message
-        database.add_message(
+        # Store incoming message and capture its ID for idempotency tracking
+        msg_id = database.add_message(
             direction="incoming",
             phone_number=msg.phone_number,
             message=content
         )
-        
+
         # Generate response
         response = ai_responder.respond(content, msg.phone_number)
-        
+
         if response.response:
             logger.info(f"Daemon: AI generated response for {msg.phone_number}: '{response.response[:30]}...'")
             # Send response
@@ -654,7 +654,8 @@ def run_daemon(config: Config) -> None:
                     direction="outgoing",
                     phone_number=msg.phone_number,
                     message=response.response,
-                    status="sent"
+                    status="sent",
+                    response_to=msg_id  # marks incoming msg responded=1 for idempotency
                 )
                 logger.info(f"Daemon: Successfully sent response to {msg.phone_number}")
             except Exception as e:
