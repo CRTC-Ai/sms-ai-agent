@@ -70,14 +70,44 @@ def create_app(
         debug=debug or config.debug,
     )
     
-    # Configure CORS
+    # Configure CORS — restrict to localhost only; the web UI is a local tool.
+    _port = getattr(config, "ui", None)
+    _port_num = _port.web_port if _port else 8080
+    _localhost_origins = [
+        f"http://127.0.0.1:{_port_num}",
+        f"http://localhost:{_port_num}",
+    ]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=_localhost_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
     )
+
+    # Optional bearer-token gate for all /api/* endpoints.
+    # Set SMS_AGENT_WEB_TOKEN in the environment to enable.  When set, every
+    # request whose path starts with /api/ must carry
+    # "Authorization: Bearer <token>" or it gets a 401.
+    _web_token: str = os.environ.get("SMS_AGENT_WEB_TOKEN", "").strip()
+    if _web_token:
+        from starlette.middleware.base import BaseHTTPMiddleware
+        from starlette.responses import Response as StarletteResponse
+
+        class _BearerTokenMiddleware(BaseHTTPMiddleware):
+            async def dispatch(self, request: Request, call_next):
+                if request.url.path.startswith("/api/"):
+                    auth = request.headers.get("Authorization", "")
+                    if auth != f"Bearer {_web_token}":
+                        return StarletteResponse(
+                            content='{"detail":"Unauthorized"}',
+                            status_code=401,
+                            media_type="application/json",
+                        )
+                return await call_next(request)
+
+        app.add_middleware(_BearerTokenMiddleware)
+        logger.info("Web API bearer-token authentication enabled")
     
     # Get templates directory
     templates_dir = Path(__file__).parent / "templates"

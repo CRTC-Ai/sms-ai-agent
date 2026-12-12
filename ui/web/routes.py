@@ -5,6 +5,7 @@ Web Routes - API endpoints and page routes
 This module defines all web routes for the SMS AI Agent interface.
 """
 
+import re
 from datetime import datetime
 from typing import Optional, List
 from pathlib import Path
@@ -19,6 +20,17 @@ from core.exceptions import SMSAgentError
 logger = get_logger("web.routes")
 
 router = APIRouter()
+
+# Pattern: digits, +, spaces, dashes, parens only — rejects path-traversal and scripts.
+_PHONE_RE = re.compile(r'^[+\d\s\-().]{5,20}$')
+
+
+def _validate_phone(phone: str) -> str:
+    """Raise 400 if phone looks malicious; return the stripped value."""
+    phone = phone.strip()
+    if not _PHONE_RE.match(phone):
+        raise HTTPException(status_code=400, detail="Invalid phone number format")
+    return phone
 
 
 # === Page Routes ===
@@ -115,9 +127,10 @@ async def conversations_page(request: Request):
 @router.get("/messages/history/{phone}", response_class=HTMLResponse)
 async def chat_history_page(request: Request, phone: str):
     """Render chat history for a specific number."""
+    phone = _validate_phone(phone)
     templates = request.app.state.templates
     database = request.app.state.database
-    
+
     history = database.get_messages(phone_number=phone, limit=100, order_desc=False)
     contact = database.get_contact(phone)
     
@@ -263,6 +276,7 @@ class ContactUpdate(BaseModel):
 @router.post("/api/contacts")
 async def update_contact(request: Request, contact_data: ContactUpdate):
     """Update or create a contact."""
+    _validate_phone(contact_data.phone_number)
     database = request.app.state.database
     try:
         database.upsert_contact(
@@ -281,6 +295,7 @@ async def update_contact(request: Request, contact_data: ContactUpdate):
 @router.get("/api/contacts/{phone}")
 async def get_contact(request: Request, phone: str):
     """Get contact details."""
+    phone = _validate_phone(phone)
     database = request.app.state.database
     contact = database.get_contact(phone)
     return contact or {}

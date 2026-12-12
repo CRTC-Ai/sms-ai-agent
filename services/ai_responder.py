@@ -347,11 +347,15 @@ class AIResponder:
                     final_response=guardrail_result.safe_response
                 )
             
-            # Log the LLM request
+            # Log the LLM request — redact PII from the stored prompt so the
+            # llm_logs table does not persist sensitive SMS content verbatim.
+            _log_prompt = incoming_message
+            if self.guardrails.security_manager:
+                _log_prompt = self.guardrails.security_manager.redact_pii(incoming_message)
             self.database.log_llm_request(
                 provider=self.config.llm.provider,
                 model=self.config.llm.model,
-                prompt=incoming_message,
+                prompt=_log_prompt,
                 response=response.content,
                 tokens_used=response.tokens_used,
                 latency_ms=response.latency_ms,
