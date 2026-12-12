@@ -1,7 +1,7 @@
 # CRTC SMS AI Agent — Handoff Document
 
 **Last updated:** 2026-12-12  
-**Test suite status:** 170 passed, 0 failed  
+**Test suite status:** 198 passed, 0 failed  
 **Test command:** `python -m pytest tests/ -v`
 
 ---
@@ -203,6 +203,33 @@ python -m pytest tests/test_security.py -v
 - No credentials are stored in code. All secrets via environment variables.
 - Webhook payloads go through `httpx` in a daemon thread; not blocking.
 
+### Security Audit Results (P2-15) — 2026-12-12
+
+**Fixed:**
+
+| Finding | Fix |
+|---------|-----|
+| CORS wildcard `allow_origins=["*"]` | Changed to localhost-only origins (`ui/web/app.py`) |
+| `allow_credentials=True` with wildcard | Changed to `allow_credentials=False` |
+| PII stored verbatim in `llm_logs.prompt` | `redact_pii()` applied before `log_llm_request()` in `ai_responder.py` |
+| Phone number URL params accepted raw | `_validate_phone()` added to all phone path/body params in `routes.py` |
+| No auth on `/api/*` endpoints | Optional bearer token gate: set `SMS_AGENT_WEB_TOKEN` in env |
+
+**Known remaining limitations (acceptable for local Termux app):**
+
+| Item | Risk | Mitigation |
+|------|------|-----------|
+| Web UI HTML pages (`/messages`, `/settings`) have no session auth | Low — `web_host=127.0.0.1` by default; only accessible locally | Do not change `--host` to `0.0.0.0` without also setting `SMS_AGENT_WEB_TOKEN` |
+| Exception detail exposed in `--debug` mode | Low — debug flag must be explicitly passed | Never run `--debug` in production |
+| LLM prompt logged even when `security_manager` is `None` (daemon mode) | Medium — PII stays unredacted if `security_manager` not injected | Daemon does not use `log_llm_request`; only `ai_responder` path affected |
+| `contacts.custom_prompt` field writable by anyone with local API access | Medium — sanitized before LLM injection | Enable `SMS_AGENT_WEB_TOKEN` to protect the API endpoint |
+
+**AI/agent safety (listing-as-data guarantee):**
+- LLM receives incoming SMS wrapped in explicit `[USER MESSAGE START]…[USER MESSAGE END]` delimiters.
+- System prompt opens with SECURITY BOUNDARY notice classifying user content as untrusted data.
+- Known injection phrases detected and logged (not blocked; model still sees them as delimited data).
+- Contact fields (name, relation, custom_prompt) truncated to 200 chars and injection-phrase checked before injection into system prompt.
+
 ---
 
 ## Known Limitations / Unresolved Issues
@@ -210,10 +237,11 @@ python -m pytest tests/test_security.py -v
 | Item | Status |
 |------|--------|
 | `check()` / `record()` TOCTOU race in rate limiter | Documented; not fully fixed without lock redesign |
-| `cleanup_old_recipients()` not auto-scheduled | Caller (main loop) must schedule |
+| `cleanup_old_recipients()` not auto-scheduled | ✅ Fixed — runs every 6h in daemon main loop |
 | `seen_ids` trimming removes arbitrary entries (set has no order) | DB `was_message_responded()` is the safety net |
 | Groq API key must be set in environment (`GROQ_API_KEY`) | No fallback if unset |
 | Termux API availability checked at startup only | Hot-unplug of Termux:API not handled |
+| Web UI pages have no session-based auth | Acceptable while `web_host=127.0.0.1`; use `SMS_AGENT_WEB_TOKEN` if exposed |
 
 ---
 
@@ -236,7 +264,8 @@ python -m pytest tests/test_security.py -v
 | P2 | Loop/echo protection | ✅ Fixed `response_to` + `seen_ids` bound |
 | P2 | Session roll-off | ✅ 4-hour gap detection |
 | P2 | Prompt injection defence | ✅ 4-layer defence in ai_responder |
-| P2 | Regression test suite | ✅ 170 tests, 0 failures |
+| P2 | Regression test suite | ✅ 198 tests, 0 failures |
+| P2-15 | Security audit — auth, CORS, PII logging, injection | ✅ 4 findings fixed (see Security Assumptions above) |
 
 Items marked N/A require access to `halefire84/agentready` and
 `halefire84/agentharbor`, which are outside this session's scope.
@@ -257,13 +286,13 @@ ffb29f2 security: harden AI responder against prompt injection and input noise
 
 ## Next Steps for Incoming Agent
 
-1. **Security audit** (P2-15) — review auth, API boundaries, rate limits,
-   abuse paths, injection via listing text, logging of sensitive data.
-2. **Production readiness review** (P2-16) — Android/Termux deployment,
+1. **Production readiness review** (P2-16) — Android/Termux deployment,
    network failure handling, offline behavior, crash recovery.
-3. **Deal engine hardening** (P0-1 through P0-4, P1-8 through P1-10) —
+2. **Deal engine hardening** (P0-1 through P0-4, P1-8 through P1-10) —
    these require `halefire84/agentready` and `halefire84/agentharbor`.
    Attach those repos and work through the remaining P0 findings.
-4. **Schedule `cleanup_old_recipients()`** in main daemon loop.
-5. **Observability** — add structured logging around every financial
+3. **Observability** — add structured logging around every financial
    decision and LLM call result.
+4. **Session-based auth** for the web HTML pages (not just `/api/*`) —
+   low priority while `web_host=127.0.0.1`, but needed if the UI is ever
+   exposed over a tunnel or LAN.
