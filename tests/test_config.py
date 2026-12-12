@@ -26,9 +26,9 @@ class TestLLMConfig:
     def test_default_values(self):
         """Test default configuration values."""
         config = LLMConfig()
-        assert config.provider == "openrouter"
+        assert config.provider == "groq"
         assert config.temperature == 0.7
-        assert config.max_tokens == 150
+        assert config.max_tokens == 300
     
     def test_validation_valid(self):
         """Test valid configuration passes validation."""
