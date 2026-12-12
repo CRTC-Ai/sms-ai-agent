@@ -679,11 +679,18 @@ def run_daemon(config: Config) -> None:
     logger.info("SMS listener started")
     sms_handler.start_listener(poll_interval=3)
     
-    # Keep running
+    # Keep running; run periodic maintenance every 6 hours
     try:
         import time
+        last_cleanup = time.time()
+        _CLEANUP_INTERVAL = 6 * 3600
         while True:
             time.sleep(1)
+            if time.time() - last_cleanup >= _CLEANUP_INTERVAL:
+                removed = rate_limiter.cleanup_old_recipients(max_age_hours=24)
+                if removed:
+                    logger.info(f"Periodic cleanup: removed {removed} stale rate-limit entries")
+                last_cleanup = time.time()
     except KeyboardInterrupt:
         shutdown(None, None)
 
